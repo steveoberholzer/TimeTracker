@@ -3,6 +3,12 @@
 ##
 ## Get latest from `dotnet new gitignore`
 
+# TimeTracker — runtime-generated / downloaded files
+System.Data.SQLite.dll
+SQLite.Interop.dll
+.migrated
+*.migrated
+
 # dotenv files
 .env
 
@@ -483,5 +489,5 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 
-# JSON Data
-*.json
+# Solution Data
+*.db
