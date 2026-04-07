@@ -248,6 +248,332 @@ function Reload-ProjectDropdown {
     }
 }
 
+# ── Timesheet helpers ────────────────────────────────────────────────────────
+
+function Get-WeekMonday {
+    param([DateTime]$date)
+    $dow = [int]$date.DayOfWeek          # 0=Sun … 6=Sat
+    return $date.AddDays(-(($dow + 6) % 7)).Date
+}
+
+function Format-Duration {
+    param([string]$t)
+    if ($t -match '^(\d+):(\d{2})$') {
+        $h = [int]$Matches[1]; $m = [int]$Matches[2]
+        if ($m -eq 0) { return "${h}h" }
+        return "${h}h ${m}m"
+    }
+    return $t
+}
+
+function Get-TotalMinutes {
+    param([string]$t)
+    if ($t -match '^(\d+):(\d{2})$') {
+        return [int]$Matches[1] * 60 + [int]$Matches[2]
+    }
+    return 0
+}
+
+function Minutes-ToDisplay {
+    param([int]$mins)
+    if ($mins -eq 0) { return "0h" }
+    $h = [Math]::Floor($mins / 60); $r = $mins % 60
+    if ($r -eq 0) { return "${h}h" }
+    return "${h}h ${r}m"
+}
+
+function New-Brush {
+    param([string]$hex)
+    [System.Windows.Media.BrushConverter]::new().ConvertFromString($hex)
+}
+
+function Build-EntryCard {
+    param($entry)
+
+    $card = [System.Windows.Controls.Border]::new()
+    $card.Background       = New-Brush "#FFFFFF"
+    $card.BorderBrush      = New-Brush "#E5E7EB"
+    $card.BorderThickness  = [System.Windows.Thickness]::new(1)
+    $card.CornerRadius     = [System.Windows.CornerRadius]::new(6)
+    $card.Margin           = [System.Windows.Thickness]::new(0, 0, 0, 6)
+    $card.Padding          = [System.Windows.Thickness]::new(8, 6, 8, 6)
+    $card.ToolTip          = $entry.description
+
+    $sp = [System.Windows.Controls.StackPanel]::new()
+
+    # Hours
+    $tbHrs = [System.Windows.Controls.TextBlock]::new()
+    $tbHrs.Text       = Format-Duration $entry.time
+    $tbHrs.FontSize   = 11
+    $tbHrs.FontWeight = [System.Windows.FontWeights]::SemiBold
+    $tbHrs.Foreground = New-Brush "#4F46E5"
+    $sp.Children.Add($tbHrs) | Out-Null
+
+    # Client
+    $tbClient = [System.Windows.Controls.TextBlock]::new()
+    $tbClient.Text        = $entry.client
+    $tbClient.FontSize    = 11
+    $tbClient.FontWeight  = [System.Windows.FontWeights]::SemiBold
+    $tbClient.Foreground  = New-Brush "#111827"
+    $tbClient.TextWrapping = [System.Windows.TextWrapping]::Wrap
+    $sp.Children.Add($tbClient) | Out-Null
+
+    # Project
+    $tbProj = [System.Windows.Controls.TextBlock]::new()
+    $tbProj.Text         = $entry.project
+    $tbProj.FontSize     = 10
+    $tbProj.Foreground   = New-Brush "#6B7280"
+    $tbProj.TextWrapping = [System.Windows.TextWrapping]::Wrap
+    $tbProj.Margin       = [System.Windows.Thickness]::new(0, 2, 0, 0)
+    $sp.Children.Add($tbProj) | Out-Null
+
+    # Description (truncated; full text in tooltip on card)
+    $tbDesc = [System.Windows.Controls.TextBlock]::new()
+    $flat = ($entry.description -replace "`r`n|`r|`n", " ")
+    $descText            = if ($flat.Length -gt 80) { $flat.Substring(0, 77) + "..." } else { $flat }
+    $tbDesc.Text         = $descText
+    $tbDesc.FontSize     = 10
+    $tbDesc.Foreground   = New-Brush "#9CA3AF"
+    $tbDesc.TextWrapping = [System.Windows.TextWrapping]::Wrap
+    $tbDesc.Margin       = [System.Windows.Thickness]::new(0, 3, 0, 0)
+    $sp.Children.Add($tbDesc) | Out-Null
+
+    $card.Child = $sp
+    return $card
+}
+
+function Populate-TimesheetGrid {
+    param($sheetGrid, $tbWeekTotal, [DateTime]$monday)
+
+    $sheetGrid.Children.Clear()
+    $log      = Load-Log
+    $today    = [DateTime]::Today
+    $dayNames = @('MON','TUE','WED','THU','FRI','SAT','SUN')
+    $weekMins = 0
+
+    for ($col = 0; $col -lt 7; $col++) {
+        $dayDate = $monday.AddDays($col)
+        $isToday = ($dayDate -eq $today)
+        $dayStr  = $dayDate.ToString("yyyy-MM-dd")
+        $entries = @($log | Where-Object { $_ -and $_.date -eq $dayStr })
+        $dayMins = 0
+        foreach ($e in $entries) { $dayMins += Get-TotalMinutes $e.time }
+        $weekMins += $dayMins
+
+        # Outer border (right separator between columns)
+        $outerBorder = [System.Windows.Controls.Border]::new()
+        $outerBorder.BorderBrush     = New-Brush "#E5E7EB"
+        $rightBorder = if ($col -lt 6) { 1 } else { 0 }
+        $outerBorder.BorderThickness = [System.Windows.Thickness]::new(0, 0, $rightBorder, 0)
+
+        $dock = [System.Windows.Controls.DockPanel]::new()
+        $dock.LastChildFill = $true
+        $outerBorder.Child = $dock
+
+        # ── Day header ──────────────────────────────────────────────────────
+        $hdrBg  = if ($isToday) {"#EEF2FF"} else {"#F9FAFB"}
+        $hdrFg  = if ($isToday) {"#4F46E5"} else {"#111827"}
+        $lblFg  = if ($isToday) {"#4F46E5"} else {"#9CA3AF"}
+
+        $hdr = [System.Windows.Controls.Border]::new()
+        $hdr.Background      = New-Brush $hdrBg
+        $hdr.BorderBrush     = New-Brush "#E5E7EB"
+        $hdr.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+        $hdr.Padding         = [System.Windows.Thickness]::new(6, 8, 6, 8)
+        [System.Windows.Controls.DockPanel]::SetDock($hdr, [System.Windows.Controls.Dock]::Top)
+
+        $hdrSp = [System.Windows.Controls.StackPanel]::new()
+        $hdrSp.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+
+        $t1 = [System.Windows.Controls.TextBlock]::new()
+        $t1.Text                = $dayNames[$col]
+        $t1.FontSize            = 9
+        $t1.FontWeight          = [System.Windows.FontWeights]::SemiBold
+        $t1.Foreground          = New-Brush $lblFg
+        $t1.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+        $hdrSp.Children.Add($t1) | Out-Null
+
+        $t2 = [System.Windows.Controls.TextBlock]::new()
+        $t2.Text                = $dayDate.ToString("d MMM")
+        $t2.FontSize            = 13
+        $t2.FontWeight          = [System.Windows.FontWeights]::SemiBold
+        $t2.Foreground          = New-Brush $hdrFg
+        $t2.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+        $hdrSp.Children.Add($t2) | Out-Null
+
+        $hdr.Child = $hdrSp
+        $dock.Children.Add($hdr) | Out-Null
+
+        # ── Day total footer ─────────────────────────────────────────────────
+        $totBg = if ($isToday) {"#EEF2FF"} else {"#F9FAFB"}
+        $totFg = if ($dayMins -gt 0) {"#4F46E5"} else {"#D1D5DB"}
+
+        $totBorder = [System.Windows.Controls.Border]::new()
+        $totBorder.Background      = New-Brush $totBg
+        $totBorder.BorderBrush     = New-Brush "#E5E7EB"
+        $totBorder.BorderThickness = [System.Windows.Thickness]::new(0, 1, 0, 0)
+        $totBorder.Padding         = [System.Windows.Thickness]::new(6, 7, 6, 7)
+        [System.Windows.Controls.DockPanel]::SetDock($totBorder, [System.Windows.Controls.Dock]::Bottom)
+
+        $totTb = [System.Windows.Controls.TextBlock]::new()
+        $totText                   = if ($dayMins -gt 0) { Minutes-ToDisplay $dayMins } else { "-" }
+        $totTb.Text                = $totText
+        $totTb.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+        $totTb.FontWeight          = [System.Windows.FontWeights]::SemiBold
+        $totTb.FontSize            = 12
+        $totTb.Foreground          = New-Brush $totFg
+        $totBorder.Child = $totTb
+        $dock.Children.Add($totBorder) | Out-Null
+
+        # ── Entry scroll area ────────────────────────────────────────────────
+        $sv = [System.Windows.Controls.ScrollViewer]::new()
+        $sv.VerticalScrollBarVisibility   = [System.Windows.Controls.ScrollBarVisibility]::Auto
+        $sv.HorizontalScrollBarVisibility = [System.Windows.Controls.ScrollBarVisibility]::Disabled
+        $sv.Padding = [System.Windows.Thickness]::new(6, 6, 6, 0)
+
+        $sp = [System.Windows.Controls.StackPanel]::new()
+
+        if ($entries.Count -gt 0) {
+            foreach ($e in $entries) { $sp.Children.Add((Build-EntryCard $e)) | Out-Null }
+        } else {
+            $emptyTb = [System.Windows.Controls.TextBlock]::new()
+            $emptyTb.Text                = "No entries"
+            $emptyTb.Foreground          = New-Brush "#D1D5DB"
+            $emptyTb.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+            $emptyTb.Margin              = [System.Windows.Thickness]::new(0, 20, 0, 0)
+            $emptyTb.FontSize            = 11
+            $sp.Children.Add($emptyTb) | Out-Null
+        }
+
+        $sv.Content = $sp
+        $dock.Children.Add($sv) | Out-Null
+
+        [System.Windows.Controls.Grid]::SetColumn($outerBorder, $col)
+        $sheetGrid.Children.Add($outerBorder) | Out-Null
+    }
+
+    $tbWeekTotal.Text = "Week Total:  $(Minutes-ToDisplay $weekMins)"
+}
+
+function Show-WeeklyTimesheet {
+    param($Owner)
+
+    [xml]$tsXaml = @"
+<Window
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Weekly Timesheet"
+    Width="1160" Height="720"
+    MinWidth="900" MinHeight="480"
+    WindowStartupLocation="CenterOwner"
+    Background="#EEEEF2"
+    FontFamily="Segoe UI" FontSize="13">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="58"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="46"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header bar -->
+        <Border Grid.Row="0" Background="#4F46E5">
+            <Grid Margin="20,0,20,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="Weekly Timesheet"
+                           VerticalAlignment="Center"
+                           FontSize="17" FontWeight="SemiBold" Foreground="White"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal"
+                            HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock Text="Week:" Foreground="White" VerticalAlignment="Center"
+                               FontSize="12" Margin="0,0,8,0"/>
+                    <ComboBox Name="cmbWeek" Width="300" Height="30"
+                              VerticalContentAlignment="Center"
+                              Background="White" Foreground="#111827"
+                              DisplayMemberPath="Label"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Seven-column day grid -->
+        <Grid Grid.Row="1" Name="sheetGrid" Background="White">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+        </Grid>
+
+        <!-- Week total footer -->
+        <Border Grid.Row="2" Background="#F5F3FF"
+                BorderBrush="#E5E7EB" BorderThickness="0,1,0,0">
+            <TextBlock Name="tbWeekTotal"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                       FontSize="14" FontWeight="SemiBold" Foreground="#4F46E5"/>
+        </Border>
+    </Grid>
+</Window>
+"@
+
+    $tsReader    = [System.Xml.XmlNodeReader]::new($tsXaml)
+    $tsWin       = [System.Windows.Markup.XamlReader]::Load($tsReader)
+    $tsWin.Owner = $Owner
+
+    $script:ts_cmbWeek     = $tsWin.FindName("cmbWeek")
+    $script:ts_sheetGrid   = $tsWin.FindName("sheetGrid")
+    $script:ts_tbWeekTotal = $tsWin.FindName("tbWeekTotal")
+
+    # Build the week list (current week first, back to the earliest logged entry)
+    $today  = [DateTime]::Today
+    $curMon = Get-WeekMonday $today
+    $log    = Load-Log
+
+    $earliestMon = $curMon
+    if ($log.Count -gt 0) {
+        $dates = @($log | Where-Object { $_ } | ForEach-Object {
+            [DateTime]::ParseExact($_.date, "yyyy-MM-dd",
+                [System.Globalization.CultureInfo]::InvariantCulture)
+        })
+        if ($dates.Count -gt 0) {
+            $earliestMon = Get-WeekMonday ($dates | Sort-Object | Select-Object -First 1)
+        }
+    }
+
+    $weekItems = [System.Collections.ArrayList]::new()
+    $mon = $curMon
+    while ($mon -ge $earliestMon) {
+        $sun   = $mon.AddDays(6)
+        $label = "$($mon.ToString('dd MMM')) - $($sun.ToString('dd MMM yyyy'))"
+        if ($mon -eq $curMon) { $label += "  (this week)" }
+        $weekItems.Add([PSCustomObject]@{ Label = $label; Monday = $mon }) | Out-Null
+        $mon = $mon.AddDays(-7)
+    }
+
+    $script:ts_cmbWeek.ItemsSource   = $weekItems
+    $script:ts_cmbWeek.SelectedIndex = 0
+
+    Populate-TimesheetGrid -sheetGrid $script:ts_sheetGrid `
+                           -tbWeekTotal $script:ts_tbWeekTotal `
+                           -monday $curMon
+
+    $script:ts_cmbWeek.Add_SelectionChanged({
+        $item = $script:ts_cmbWeek.SelectedItem
+        if ($item) {
+            Populate-TimesheetGrid -sheetGrid $script:ts_sheetGrid `
+                                   -tbWeekTotal $script:ts_tbWeekTotal `
+                                   -monday $item.Monday
+        }
+    })
+
+    $tsWin.ShowDialog() | Out-Null
+}
+
 # ── Main Window XAML ──────────────────────────────────────────────────────────
 [xml]$mainXaml = @"
 <Window
@@ -393,8 +719,36 @@ function Reload-ProjectDropdown {
 
         <!-- Indigo header bar -->
         <Border Grid.Row="0" Background="#4F46E5">
-            <TextBlock Text="Time Tracker" VerticalAlignment="Center"
-                       Margin="24,0,0,0" FontSize="17" FontWeight="SemiBold" Foreground="White"/>
+            <Grid Margin="20,0,16,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="Time Tracker" VerticalAlignment="Center"
+                           FontSize="17" FontWeight="SemiBold" Foreground="White"/>
+                <Button Name="btnTimesheet" Grid.Column="1"
+                        Content="View Timesheet"
+                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Height="30" FontSize="12" FontWeight="SemiBold"
+                        Foreground="White" Cursor="Hand">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" CornerRadius="6" Padding="12,0"
+                                    Background="#5B52DB" BorderBrush="#7B74E8" BorderThickness="1">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="bd" Property="Background" Value="#4940C8"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="bd" Property="Background" Value="#3D35B5"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </Grid>
         </Border>
 
         <!-- White content card -->
@@ -506,11 +860,12 @@ $script:txtTime        = $window.FindName("txtTime")
 $btnNow                = $window.FindName("btnNow")
 $btnSave               = $window.FindName("btnSave")
 $btnCancel             = $window.FindName("btnCancel")
+$btnTimesheet          = $window.FindName("btnTimesheet")
 
 # ── Load data & set defaults ──────────────────────────────────────────────────
 $script:clients      = Load-Clients
 $script:txtDate.Text = [DateTime]::Today.ToString("yyyy-MM-dd")
-$script:txtTime.Text = [DateTime]::Now.ToString("HH:mm")
+$script:txtTime.Text = "00:00"
 
 Reload-ClientDropdown
 
@@ -526,7 +881,7 @@ if ($prefs -and $prefs.lastClient) {
 # ── Wire up events ────────────────────────────────────────────────────────────
 $btnNow.Add_Click({
     $script:txtDate.Text = [DateTime]::Today.ToString("yyyy-MM-dd")
-    $script:txtTime.Text = [DateTime]::Now.ToString("HH:mm")
+    $script:txtTime.Text = "00:00"
 })
 
 $script:cmbClient.Add_SelectionChanged({
@@ -648,6 +1003,8 @@ $btnSave.Add_Click({
 })
 
 $btnCancel.Add_Click({ $window.Close() })
+
+$btnTimesheet.Add_Click({ Show-WeeklyTimesheet -Owner $window })
 
 $window.Add_Loaded({ $script:txtDescription.Focus() | Out-Null })
 
